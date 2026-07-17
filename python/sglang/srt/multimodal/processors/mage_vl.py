@@ -1,11 +1,11 @@
-"""sglang multimodal processor for LLaVA-OneVision-2."""
+"""sglang multimodal processor for Mage-VL."""
 import re
 from typing import List, Union
 
 from sglang.srt.layers.rotary_embedding import MRotaryEmbedding
 from sglang.srt.managers.schedule_batch import Modality, MultimodalProcessorOutput
-from sglang.srt.models.llava_onevision_2 import (
-    LlavaOnevision2ForConditionalGeneration,
+from sglang.srt.models.mage_vl import (
+    MageVLForConditionalGeneration,
 )
 from sglang.srt.multimodal.processors.base_processor import (
     BaseMultimodalProcessor as SGLangBaseProcessor,
@@ -13,24 +13,24 @@ from sglang.srt.multimodal.processors.base_processor import (
 from sglang.srt.multimodal.processors.base_processor import MultimodalSpecialTokens
 
 
-class LlavaOnevision2_ImageProcessor(SGLangBaseProcessor):
-    """Multimodal preprocessor for OV2 in sglang.
+class MageVLImageProcessor(SGLangBaseProcessor):
+    """Multimodal preprocessor for Mage-VL in sglang.
 
-    Key differences from OV1.5:
-      * No ``smart_resize`` (HF OV2 processor invokes Qwen2VLImageProcessor
+    Key differences from OneVision 1.5:
+      * No ``smart_resize`` (the HF processor invokes Qwen2VLImageProcessor
         internally, which already handles resize).
       * Registers ``patch_positions`` in ``ATTR_NAME_TO_MODALITY`` so the
         base class threads it into ``MultimodalDataItem.model_specific_data``
-        for ``LlavaOnevision2ForConditionalGeneration.get_image_feature``.
-      * mrope is qwen2_vl-style (matches OV1.5).
+        for ``MageVLForConditionalGeneration.get_image_feature``.
+      * mrope is qwen2_vl-style (matches OneVision 1.5).
     """
 
-    models = [LlavaOnevision2ForConditionalGeneration]
+    models = [MageVLForConditionalGeneration]
 
     def __init__(self, hf_config, server_args, _processor, *args, **kwargs):
         super().__init__(hf_config, server_args, _processor, *args, **kwargs)
 
-        # Token IDs (OV2 inherits the Qwen3 vision-token IDs).
+        # Mage-VL inherits the Qwen3 vision-token IDs.
         self.IM_START_TOKEN_ID = getattr(hf_config, "vision_start_token_id", 151652)
         self.IM_END_TOKEN_ID = getattr(hf_config, "vision_end_token_id", 151653)
         self.IM_TOKEN_ID = hf_config.image_token_id
@@ -46,7 +46,7 @@ class LlavaOnevision2_ImageProcessor(SGLangBaseProcessor):
         # constructs ATTR_NAME_TO_MODALITY freshly during its __init__. Our
         # extension keys "patch_positions" -> Modality.IMAGE so the base
         # collect_mm_items_from_processor_output() (in process_and_combine_mm_data)
-        # automatically carries OV2's per-patch (t,h,w) positions into
+        # automatically carries Mage-VL's per-patch (t,h,w) positions into
         # MultimodalDataItem.model_specific_data. Task 7's get_image_feature
         # then reads item.patch_positions via MultimodalDataItem.__getattr__.
         self.ATTR_NAME_TO_MODALITY["patch_positions"] = Modality.IMAGE
@@ -73,8 +73,8 @@ class LlavaOnevision2_ImageProcessor(SGLangBaseProcessor):
             multimodal_tokens=self.mm_tokens,
         )
 
-        # OV2 HF processor handles PIL directly via Qwen2VLImageProcessor;
-        # no smart_resize step needed here (compare with OV1.5).
+        # The HF processor handles PIL directly via Qwen2VLImageProcessor;
+        # no smart_resize step is needed here.
         mm_items, input_ids, ret = self.process_and_combine_mm_data(
             base_output, self.mm_tokens,
         )

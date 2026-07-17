@@ -1,4 +1,4 @@
-"""Inference-only LLaVA-OneVision-2 model for sglang."""
+"""Inference-only Mage-VL model for sglang."""
 from typing import Iterable, List, Optional, Tuple
 
 import torch
@@ -24,7 +24,7 @@ from sglang.srt.utils import add_prefix
 
 
 class VisionRotaryEmbedding(nn.Module):
-    """3D (T,H,W) RoPE with 4:6:6 split, ported from OV2 checkpoint.
+    """3D (T,H,W) RoPE with 4:6:6 split, ported from Mage-VL checkpoint.
 
     head_dim must be divisible by 16; half = head_dim // 2;
     unit = half // 16; t_size = 4*unit, h_size = 6*unit, w_size = 6*unit.
@@ -76,28 +76,28 @@ class VisionRotaryEmbedding(nn.Module):
         return torch.cat([freqs_t, freqs_h, freqs_w], dim=-1)  # [L, half]
 
 
-def _ov2_rotate_half_interleaved(x: torch.Tensor) -> torch.Tensor:
-    """HF OV2 interleaved rotate_half: (x0, x1, x2, x3, ...) -> (-x1, x0, -x3, x2, ...).
+def _mage_vl_rotate_half_interleaved(x: torch.Tensor) -> torch.Tensor:
+    """HF Mage-VL interleaved rotate_half implementation.
 
     sglang's default ``apply_rotary_pos_emb`` uses the half-split convention
     ``cat(-x[..., half:], x[..., :half])`` which pairs RoPE dimensions
-    differently from HF OV2 (which interleaves adjacent dim pairs). The two are
+    differently from HF Mage-VL (which interleaves adjacent dim pairs). The two are
     NOT numerically equivalent — using sglang's default here gives the wrong
-    vision tower output (see HF ``modeling_llava_onevision2.py::rotate_half``).
+    vision tower output (see HF ``modeling_mage_vl.py::rotate_half``).
     """
     return torch.stack((-x[..., 1::2], x[..., ::2]), dim=-1).flatten(-2)
 
 
-def _ov2_apply_rotary_pos_emb(
+def _mage_vl_apply_rotary_pos_emb(
     q: torch.Tensor,
     k: torch.Tensor,
     position_embeddings: Tuple[torch.Tensor, torch.Tensor],
     x_shape: Tuple[int, ...],
 ) -> Tuple[torch.Tensor, torch.Tensor]:
-    """Customised position embedding applier for OV2's VisionAttention.
+    """Customised position embedding applier for Mage-VL's VisionAttention.
 
     Computes the rotation in fp32 (matching HF) and casts back to the input
-    dtype, using the interleaved ``rotate_half`` convention from HF OV2.
+    dtype, using the interleaved ``rotate_half`` convention from HF Mage-VL.
     Signature follows ``VisionAttention.customized_position_embedding_applier``.
     """
     cos, sin = position_embeddings
@@ -109,8 +109,8 @@ def _ov2_apply_rotary_pos_emb(
     while cos.dim() < qf.dim():
         cos = cos.unsqueeze(-2)
         sin = sin.unsqueeze(-2)
-    qe = (qf * cos) + (_ov2_rotate_half_interleaved(qf) * sin)
-    ke = (kf * cos) + (_ov2_rotate_half_interleaved(kf) * sin)
+    qe = (qf * cos) + (_mage_vl_rotate_half_interleaved(qf) * sin)
+    ke = (kf * cos) + (_mage_vl_rotate_half_interleaved(kf) * sin)
     return qe.to(oqd), ke.to(okd)
 
 
@@ -120,7 +120,7 @@ def build_cu_seqlens(
     fixed_t: Optional[int] = 4,
     device: Optional[torch.device] = None,
 ) -> Tuple[torch.Tensor, int]:
-    """Port of LlavaOnevision2VisionPretrainedModel._build_cu_seqlens.
+    """Port of MageVLVisionPretrainedModel._build_cu_seqlens.
 
     Splits grids whose t > fixed_t into chunks of fixed_t (+ remainder).
     Returns (cu_seqlens int32[N+1], max_seqlen int).
@@ -181,10 +181,10 @@ def _get_norm(config):
     raise ValueError(f"Unknown layer_norm_type: {norm_type!r}")
 
 
-class OneVisionEncoderEmbeddings(nn.Module):
+class MageVLVisionEmbeddings(nn.Module):
     """Patch embedding via Conv2d (kernel_size=stride=patch_size, bias=False).
 
-    Mirrors HF ``OneVisionEncoderEmbeddings`` so the checkpoint
+    Mirrors HF ``MageVLVisionEmbeddings`` so the checkpoint
     ``patch_embedding.weight`` loads directly.
 
     Input  : [N, C, P, P] or [N, C*P*P]
@@ -217,7 +217,7 @@ class OneVisionEncoderEmbeddings(nn.Module):
         return hidden_states
 
 
-class LlavaOnevision2VisionPatchMerger(nn.Module):
+class MageVLVisionPatchMerger(nn.Module):
     """LayerNorm + 2x Linear (TP-aware), merges spatial_merge_size^2 patches into one token.
 
     Optionally adds H/W absolute position embeddings (controlled by
@@ -287,7 +287,7 @@ class LlavaOnevision2VisionPatchMerger(nn.Module):
         return x
 
 
-class OneVisionEncoderMLP(nn.Module):
+class MageVLVisionMLP(nn.Module):
     """Siglip-style MLP via TP linear (ColumnParallel + RowParallel)."""
 
     def __init__(
@@ -320,10 +320,10 @@ class OneVisionEncoderMLP(nn.Module):
         return x
 
 
-class OneVisionEncoderBlock(nn.Module):
-    """Pre-norm + VisionAttention + pre-norm + MLP (OV2 vision block).
+class MageVLVisionBlock(nn.Module):
+    """Pre-norm + VisionAttention + pre-norm + MLP (Mage-VL vision block).
 
-    Convention (matches OV1.5 ``RiceBlock``): ``x`` carries shape ``[s, b, d]``.
+    Convention (matches OneVision 1.5 ``RiceBlock``): ``x`` carries shape ``[s, b, d]``.
     Inside, we rearrange to ``[b, s, d]`` for VisionAttention then back.
 
     ``qkv_backend`` defaults to ``None`` so ``VisionAttention`` auto-selects
@@ -352,9 +352,9 @@ class OneVisionEncoderBlock(nn.Module):
             flatten_batch=True,
             quant_config=quant_config,
             prefix=add_prefix("attn", prefix),
-            customized_position_embedding_applier=_ov2_apply_rotary_pos_emb,
+            customized_position_embedding_applier=_mage_vl_apply_rotary_pos_emb,
         )
-        self.mlp = OneVisionEncoderMLP(
+        self.mlp = MageVLVisionMLP(
             config,
             quant_config=quant_config,
             prefix=add_prefix("mlp", prefix),
@@ -382,10 +382,10 @@ class OneVisionEncoderBlock(nn.Module):
         return x
 
 
-class OneVisionEncoderEncoder(nn.Module):
-    """Thin wrapper: holds the list of OneVisionEncoderBlock layers.
+class MageVLVisionEncoder(nn.Module):
+    """Thin wrapper that holds the list of MageVLVisionBlock layers.
 
-    Mirrors HF ``OneVisionEncoderEncoder.layers`` so checkpoint weights at
+    Mirrors HF ``MageVLVisionEncoder.layers`` so checkpoint weights at
     ``encoder.layers.{i}.*`` load directly into our sglang port.
     """
 
@@ -393,7 +393,7 @@ class OneVisionEncoderEncoder(nn.Module):
                  prefix: str = "", qkv_backend: Optional[str] = None):
         super().__init__()
         self.layers = nn.ModuleList([
-            OneVisionEncoderBlock(
+            MageVLVisionBlock(
                 config, quant_config=quant_config,
                 prefix=add_prefix(f"layers.{i}", prefix),
                 qkv_backend=qkv_backend,
@@ -418,10 +418,10 @@ class OneVisionEncoderEncoder(nn.Module):
         return hidden_states
 
 
-class OneVisionEncoderTransformer(nn.Module):
-    """Top-level OV2 vision tower.
+class MageVLVisionTransformer(nn.Module):
+    """Top-level Mage-VL vision tower.
 
-    Mirrors HF ``LlavaOnevision2VisionPretrainedModel`` so the checkpoint
+    Mirrors HF ``MageVLVisionPretrainedModel`` so the checkpoint
     state_dict (``embeddings.patch_embedding.weight``, ``layernorm_pre.*``,
     ``encoder.layers.{i}.*``, ``merger.*``) loads directly.
 
@@ -450,11 +450,11 @@ class OneVisionEncoderTransformer(nn.Module):
         self.spatial_merge_size = config.spatial_merge_size
         self.frame_windows_size = getattr(config, "frame_windows_size", 4)
 
-        self.embeddings = OneVisionEncoderEmbeddings(config)
+        self.embeddings = MageVLVisionEmbeddings(config)
         self.layernorm_pre = _get_norm(config)
         self.video_rope = VisionRotaryEmbedding(config)
 
-        self.encoder = OneVisionEncoderEncoder(
+        self.encoder = MageVLVisionEncoder(
             config, quant_config=quant_config,
             prefix=add_prefix("encoder", prefix),
             qkv_backend=qkv_backend,
@@ -465,7 +465,7 @@ class OneVisionEncoderTransformer(nn.Module):
         else:
             self.layernorm_post = None
 
-        self.merger = LlavaOnevision2VisionPatchMerger(
+        self.merger = MageVLVisionPatchMerger(
             dim=config.out_hidden_size,
             context_dim=config.hidden_size,
             spatial_merge_size=config.spatial_merge_size,
@@ -527,11 +527,11 @@ class OneVisionEncoderTransformer(nn.Module):
         return self.merger(h, patch_positions=patch_positions)
 
 
-class LlavaOnevision2ForConditionalGeneration(nn.Module):
-    """sglang inference module for LLaVA-OneVision-2.
+class MageVLForConditionalGeneration(nn.Module):
+    """sglang inference module for Mage-VL.
 
     Top-level layout (flat, not HF's two-level ``model.visual`` / ``model.language_model``):
-        self.visual    : OneVisionEncoderTransformer
+        self.visual    : MageVLVisionTransformer
         self.model     : Qwen3Model (text)
         self.lm_head   : ParallelLMHead (TP-aware logits)
 
@@ -544,7 +544,7 @@ class LlavaOnevision2ForConditionalGeneration(nn.Module):
     image-token positions.
     """
 
-    # BitsAndBytes scaffolding (matches OV1.5; harmless if BnB unused)
+    # BitsAndBytes scaffolding (matches OneVision 1.5; harmless if BnB unused)
     default_bitsandbytes_target_modules = [
         ".fc2.", ".fc1.", ".q_proj.", ".k_proj.", ".v_proj.", ".o_proj.",
     ]
@@ -565,7 +565,7 @@ class LlavaOnevision2ForConditionalGeneration(nn.Module):
         super().__init__()
         self.config = config
 
-        self.visual = OneVisionEncoderTransformer(
+        self.visual = MageVLVisionTransformer(
             config.vision_config,
             quant_config=quant_config,
             prefix=add_prefix("visual", prefix),
@@ -583,7 +583,7 @@ class LlavaOnevision2ForConditionalGeneration(nn.Module):
         )
         if getattr(config, "tie_word_embeddings", False):
             import logging
-            logging.warning("tied word embeddings is not supported in LLaVA-OneVision-2.")
+            logging.warning("tied word embeddings is not supported in Mage-VL.")
 
         # mrope is enabled when the text config has ``rope_scaling`` with ``mrope_section``
         text_rope = getattr(config.text_config, "rope_scaling", None)
@@ -606,7 +606,7 @@ class LlavaOnevision2ForConditionalGeneration(nn.Module):
     def get_image_feature(self, items: List[MultimodalDataItem]) -> torch.Tensor:
         """Concatenate per-item ``feature`` (pixel patches), ``image_grid_thw``,
         and ``patch_positions`` (carried in ``model_specific_data`` by the
-        OV2 multimodal processor, Task 10) and run the vision tower.
+        Mage-VL multimodal processor) and run the vision tower.
 
         Note: ``item.patch_positions`` is accessed via
         ``MultimodalDataItem.__getattr__``, which looks up
@@ -614,14 +614,14 @@ class LlavaOnevision2ForConditionalGeneration(nn.Module):
         "model_specific_data" reference and the attribute access in code
         are consistent.
         """
-        # Precondition: OV2 multimodal processor (Task 10) must attach `patch_positions`
+        # Precondition: Mage-VL multimodal processor must attach `patch_positions`
         # to each MultimodalDataItem via model_specific_data. Accessed as item.patch_positions
         # via MultimodalDataItem.__getattr__.
         for it in items:
             if "patch_positions" not in it.model_specific_data:
                 raise RuntimeError(
-                    "OV2 vision tower requires `patch_positions` per multimodal item; "
-                    "ensure the OV2 multimodal processor populates it (Task 10)."
+                    "Mage-VL vision tower requires `patch_positions` per multimodal item; "
+                    "ensure the Mage-VL multimodal processor populates it."
                 )
         pixel_values = torch.cat([item.feature for item in items], dim=0).to(
             self.visual.dtype,
@@ -637,7 +637,7 @@ class LlavaOnevision2ForConditionalGeneration(nn.Module):
         )
 
     def get_video_feature(self, items: List[MultimodalDataItem]) -> torch.Tensor:
-        # OV2 processor folds video frames into the image path; alias.
+        # Mage-VL processor folds video frames into the image path; alias.
         return self.get_image_feature(items)
 
     def get_input_embeddings(self):
@@ -680,7 +680,7 @@ class LlavaOnevision2ForConditionalGeneration(nn.Module):
 
 
 def map_hf_name(name: str) -> str:
-    """Translate HF OV2 checkpoint key to sglang param key.
+    """Translate an HF Mage-VL checkpoint key to an sglang parameter key.
 
     Vision: model.visual.X -> visual.X; self_attn.qkv -> attn.qkv_proj;
             self_attn.proj -> attn.proj.
@@ -696,7 +696,7 @@ def map_hf_name(name: str) -> str:
 
 
 def _load_weights_into(model, weights: Iterable[Tuple[str, torch.Tensor]]) -> None:
-    """Stream HF OV2 safetensors weights into the sglang model.
+    """Stream HF Mage-VL safetensors weights into the sglang model.
 
     Text branch uses standard q/k/v -> qkv_proj and gate/up -> gate_up_proj
     stacked-param merging via the bound weight_loader. Vision branch uses
@@ -740,14 +740,14 @@ def _load_weights_into(model, weights: Iterable[Tuple[str, torch.Tensor]]) -> No
             continue
         if name not in params_dict:
             raise KeyError(
-                f"OV2 weight key not in model params: raw={raw_name!r}, mapped={name!r}"
+                f"Mage-VL weight key not in model params: raw={raw_name!r}, mapped={name!r}"
             )
         param = params_dict[name]
         loader = getattr(param, "weight_loader", default_weight_loader)
         loader(param, loaded_weight)
 
 
-LlavaOnevision2ForConditionalGeneration.load_weights = _load_weights_into
+MageVLForConditionalGeneration.load_weights = _load_weights_into
 
 
-EntryClass = [LlavaOnevision2ForConditionalGeneration]
+EntryClass = [MageVLForConditionalGeneration]
